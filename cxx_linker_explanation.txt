@@ -1,0 +1,258 @@
+================================================================================
+HOW THE C++ LINKER WORKS (In-Depth Guide with Complete Code Examples)
+Based on "How the C++ Linker Works" by The Cherno
+Video URL: https://youtu.be/H4s55GgAg0I
+================================================================================
+
+TABLE OF CONTENTS
+1. High-Level Architecture: Compilation vs. Linking
+2. Entry Point Resolution & Custom Entry Points
+3. Compiling vs. Linking Errors (C-Series vs. LNK-Series)
+4. Unresolved External Symbol Errors (LNK2019) & Causes
+   - Example 1: Missing Function Definition / Typo
+   - Example 2: Signature Mismatch (Return Type & Parameter Differences)
+   - Example 3: Unused Functions & Static Internal Linkage
+5. Duplicate Symbol Errors (LNK2005) & Solutions
+   - Example 4: Header File Function Definition (Multiple Translation Units)
+   - Solution A: Static Linkage
+   - Solution B: Inline Functions
+   - Solution C: Separation of Declaration and Definition (Recommended)
+6. Summary Comparison Matrix
+
+================================================================================
+1. HIGH-LEVEL ARCHITECTURE: COMPILATION VS. LINKING
+================================================================================
+- Transforming C++ source code into an executable binary is a two-step process:
+    1. COMPILING: Each C++ source file (.cpp) is processed in complete isolation 
+       as a Translation Unit to produce an object file (.obj / .o). Translation 
+       units have no direct awareness of each other.
+    2. LINKING: The Linker takes all generated object files, resolves symbol 
+       references (functions, variables, entry point) across translation units, 
+       pulls in external static/dynamic libraries (C++ Standard Library, C Runtime, 
+       Platform APIs), and binds them into a single executable binary (.exe).
+
+- Visual Studio Shortcut Distinction:
+    * Ctrl + F7: Compiles ONLY the active file to `.obj`. No linking occurs.
+    * Ctrl + Shift + B (or Build): Compiles modified files AND invokes the Linker 
+      to generate the output executable or library.
+
+
+================================================================================
+2. ENTRY POINT RESOLUTION & CUSTOM ENTRY POINTS
+================================================================================
+- Every executable output type (`.exe`) requires a specified Entry Point.
+- The entry point tells the C Runtime Library (CRT) where to start code execution 
+  when the application is launched.
+- By default, the expected entry point signature is the `main()` function:
+  ```cpp
+  int main() {
+      // Application entry point
+  }
+  ```
+- Custom Entry Points:
+  * An entry point does NOT strictly have to be named `main`.
+  * Visual Studio project settings allow overriding the entry point name:
+    `Project Properties -> Linker -> Advanced -> Entry Point`
+
+
+================================================================================
+3. COMPILING VS. LINKING ERRORS
+================================================================================
+Understanding error prefixes allows developers to isolate whether a defect occurs 
+during isolated translation unit compilation or during symbol linking:
+
+- Compiler Errors (Prefix `C`):
+  * Example: `C2143: syntax error : missing ';' before '}'`
+  * Caused by invalid syntax, missing includes/declarations within the single file.
+
+- Linker Errors (Prefix `LNK`):
+  * Example: `LNK1120: 1 unresolved externals` / `LNK2019`
+  * Caused by missing symbol definitions, signature mismatches, or duplicate definitions 
+    across object files.
+
+
+================================================================================
+4. UNRESOLVED EXTERNAL SYMBOL ERRORS (LNK2019)
+================================================================================
+An unresolved external symbol occurs when a translation unit declares and calls a symbol, 
+but the Linker cannot find a matching definition in any `.obj` file or library.
+
+--------------------------------------------------------------------------------
+EXAMPLE 1: Missing Function Definition / Typo
+--------------------------------------------------------------------------------
+Source File (`math.cpp`):
+```cpp
+#include <iostream>
+
+// Declaration: Tells compiler log() exists elsewhere
+void log(const char* message);
+
+int multiply(int a, int b) {
+    log("Multiply"); // Compiler succeeds, generates call to symbol 'log'
+    return a * b;
+}
+
+int main() {
+    std::cout << multiply(5, 8) << std::endl;
+}
+```
+
+Implementation File (`log.cpp`):
+```cpp
+#include <iostream>
+
+// Typo in function name ('logger' instead of 'log')
+void logger(const char* message) {
+    std::cout << message << std::endl;
+}
+```
+* Compilation (`Ctrl+F7` on `math.cpp`): Succeeds. The compiler trusts that `log()` is defined elsewhere.
+* Linking (`Build`): Fails with `LNK2019: unresolved external symbol "void __cdecl log(char const *)" referenced in function "int __cdecl multiply(int,int)"`.
+
+--------------------------------------------------------------------------------
+EXAMPLE 2: Signature Mismatch (Parameter / Return Type Differences)
+--------------------------------------------------------------------------------
+Linker symbol resolution depends on the complete **mangled signature** (name, parameters, return type).
+
+Declaration in `math.cpp`:
+```cpp
+void log(const char* message);
+```
+
+Incorrect Definition A in `log.cpp` (Return Type Mismatch):
+```cpp
+int log(const char* message) {
+    return 0;
+}
+```
+
+Incorrect Definition B in `log.cpp` (Parameter Count Mismatch):
+```cpp
+void log(const char* message, int level) {
+    std::cout << message << std::endl;
+}
+```
+* Result: Fails with `LNK2019`. The Linker explicitly searches for `log(const char*)` returning `void`. Neither definition matches the exact expected signature.
+
+--------------------------------------------------------------------------------
+EXAMPLE 3: Unused Functions & Static Internal Linkage
+--------------------------------------------------------------------------------
+Case A (Uncalled Function):
+If `multiply()` calls `log()`, but `main()` never calls `multiply()`, building STILL fails with a linker error because `multiply()` is globally visible and could be called by another translation unit.
+
+Case B (Static Internal Linkage):
+Marking `multiply()` as `static` limits its visibility exclusively to `math.cpp`:
+```cpp
+static int multiply(int a, int b) {
+    log("Multiply");
+    return a * b;
+}
+```
+* Result: If `multiply()` is unused inside `math.cpp`, the Linker discards it along with its dependency on `log()`, avoiding the `LNK2019` linker error completely.
+
+
+================================================================================
+5. DUPLICATE SYMBOL ERRORS (LNK2005) & SOLUTIONS
+================================================================================
+A duplicate symbol error occurs when the same symbol signature is defined in multiple object files, making it ambiguous which implementation the Linker should use.
+
+--------------------------------------------------------------------------------
+EXAMPLE 4: Header File Function Definition (The Duplicate Symbol Bug)
+--------------------------------------------------------------------------------
+Header File (`log.h`):
+```cpp
+#pragma once
+#include <iostream>
+
+// DANGER: Function DEFINITION inside a header file
+void log(const char* message) {
+    std::cout << message << std::endl;
+}
+```
+
+Source File 1 (`log.cpp`):
+```cpp
+#include "log.h"
+
+void initLog() {
+    log("Initialized Log");
+}
+```
+
+Source File 2 (`math.cpp`):
+```cpp
+#include "log.h"
+
+int multiply(int a, int b) {
+    log("Multiply");
+    return a * b;
+}
+```
+* Preprocessor Phase: `#include "log.h"` copy-pastes the entire `log()` definition into both `log.cpp` and `math.cpp`.
+* Object Files: Both `log.obj` and `math.obj` contain strong symbols for `void log(const char*)`.
+* Linker Result: Fails with `LNK2005: "void __cdecl log(char const *)" already defined in log.obj`.
+
+--------------------------------------------------------------------------------
+SOLUTIONS FOR DUPLICATE SYMBOLS IN HEADERS
+--------------------------------------------------------------------------------
+
+Solution A: Static Linkage
+Mark the function as `static` in `log.h`:
+```cpp
+static void log(const char* message) {
+    std::cout << message << std::endl;
+}
+```
+* Effect: Tells the compiler that `log()` is internal to each translation unit. Both `log.obj` and `math.obj` receive their own private copy of the function without global symbol collision.
+
+Solution B: Inline Functions
+Mark the function as `inline` in `log.h`:
+```cpp
+inline void log(const char* message) {
+    std::cout << message << std::endl;
+}
+```
+* Effect: Tells the Linker to substitute the function body at call sites or merge duplicate definitions across translation units into a single symbol.
+
+Solution C: Separation of Declaration and Definition (Best Practice)
+1. Header File (`log.h`): Pure Declaration
+```cpp
+#pragma once
+
+void log(const char* message);
+```
+
+2. Source File (`log.cpp`): Single Definition
+```cpp
+#include "log.h"
+#include <iostream>
+
+void log(const char* message) {
+    std::cout << message << std::endl;
+}
+```
+
+3. Source File (`math.cpp`): Header Inclusion
+```cpp
+#include "log.h"
+
+int multiply(int a, int b) {
+    log("Multiply");
+    return a * b;
+}
+```
+* Effect: Exactly ONE definition of `log()` exists across all translation units (`log.obj`). `math.obj` references the declaration, and the Linker successfully binds them.
+
+
+================================================================================
+6. SUMMARY COMPARISON MATRIX
+================================================================================
+Error Type                 Error Prefix  Common Cause                          Primary Fix
+---------------------------------------------------------------------------------------------------
+Compiler Error             Cxxxx         Syntax errors, missing include files  Fix syntax / add header
+Unresolved External Symbol LNK2019       Missing definition, typo, signature   Provide definition or 
+                                         mismatch across `.obj` files          match function signature
+Duplicate Symbol           LNK2005       Function defined in header included   Move body to `.cpp`, use 
+                                         by multiple `.cpp` files              `inline`, or use `static`
+Entry Point Missing        LNK1561       Missing `main()` function in `.exe`   Define `main()` function
+================================================================================
